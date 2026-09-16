@@ -25,7 +25,7 @@ void start() {
     // 1.mstatus：设置其先前特权级标志为S级，以便后面mret跳转到main函数，同时特权级变为S级
     unsigned long x = r_mstatus();
     x &= ~MSTATUS_MPP_MASK;
-    x |= MSTATUS_MPP_MASK;
+    x |= MSTATUS_MPP_S;
     w_mstatus(x);
 
     // 2.设置mepc寄存器，也是为了最后的mret
