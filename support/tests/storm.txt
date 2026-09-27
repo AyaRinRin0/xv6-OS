@@ -1,0 +1,10 @@
+# Run with:
+# python3 inject_uart.py --tree . --script support/tests/storm.txt
+EXPECT sh>
+SEND bufstorm
+WAIT 200
+SEND alpha
+SEND bravo
+SEND charlie
+SEND delta
+EXPECT BUFSTORM lines=4

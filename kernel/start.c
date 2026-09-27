@@ -38,6 +38,8 @@ void start() {
     w_medeleg(0xffff);
     w_mideleg(0xffff);
     w_sie(r_sie() | SIE_SEIE | SIE_STIE);
+    w_mcounteren(r_mcounteren() | 2);  // permit S-mode rdtime
+    w_menvcfg(r_menvcfg() | MENVCFG_STCE);
 
     // 5.PMP物理内存保护配置
     w_pmpaddr0(0x3fffffffffffffull);

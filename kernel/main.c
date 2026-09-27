@@ -15,8 +15,15 @@
 
 #include "defs.h"
 #include "course_sid.h"
+#include "riscv.h"
 
 int main() {
     printf("OSLAB1 sid=%ld mod97=0x%lx\n", COURSE_SID, (COURSE_SID % 97));
+    vm_init();
+    procinit();
+    plicinit();
+    uartinit();
+    timerinit();
+    userinit();
     return 0;
 }

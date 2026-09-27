@@ -1,0 +1,12 @@
+OSLAB1 sid=2024302111419 mod97=0xf
+sh> bufstorm
+alpha
+alpha
+bravo
+bravo
+charlie
+charlie
+delta
+delta
+BUFSTORM lines=4 bytes=26
+sh>
