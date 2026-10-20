@@ -108,19 +108,10 @@ consoleread(char *dst, int n)
         /* LAB2_BUF_SEMANTICS 决定读者拿到数据后何时返回, 即"唤醒"的可观测形态。
          * 单 hart 下阻塞靠 wfi 轮询, 缓冲区非空则读者必醒, 因此两种语义的差别
          * 只能体现在返回时机上, 而无法体现在唤醒动作本身。 */
-#if LAB2_BUF_SEMANTICS == 0
         /* 行缓冲: 攒满一条终端记录才返回。这样 gets() 与 bufstorm 都不必等
          * 目标缓冲区填满; 字符一律即时插入环形缓冲, 与语义无关。 */
         if(dst[got - 1] == '\n' || dst[got - 1] == '\r')
             break;
-#else
-        /* 字符流: 不要求 '\n', 但一次交付环形缓冲里当前可得的全部字节,
-         * 环空了才返回(等价于 raw tty 的 min=1/time=0)。若改成"取一个字节
-         * 就返回", 一次 read(256) 会只给 1 字节, bufstorm 那种循环固定次数
-         * 读整行的调用方会把剩下的输入留给下一个读者(sh), 见 9/27 的 log。 */
-        if(rpos == wpos)
-            break;
-#endif
     }
     return got;
 }

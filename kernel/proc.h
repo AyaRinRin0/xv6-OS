@@ -46,7 +46,9 @@ struct proc {
     struct proc *parent;
     struct trapframe *trapframe;
     uint64 *pagetable;
-    char *usermem;
-    char *kstack;
+    uint64 kstack;
     int xstatus;
+    uint64 sz;        // end of the mapped user address range (page aligned)
+    uint64 brk;       // current program break / heap top
+    uint64 wait_va;   // user address passed to wait(), 0 if none
 };

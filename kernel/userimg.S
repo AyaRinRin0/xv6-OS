@@ -51,5 +51,25 @@ _uprog_bufstorm_start:
  .global _uprog_bufstorm_end
 _uprog_bufstorm_end:
  .balign 8
+ .quad _uprog_badaccess_start
+ .quad _uprog_badaccess_end
+ .asciz "badaccess"
+ .balign 8
+ .global _uprog_badaccess_start
+_uprog_badaccess_start:
+ .incbin "user-flat/badaccess.bin"
+ .global _uprog_badaccess_end
+_uprog_badaccess_end:
+ .balign 8
+ .quad _uprog_memcap_start
+ .quad _uprog_memcap_end
+ .asciz "memcap"
+ .balign 8
+ .global _uprog_memcap_start
+_uprog_memcap_start:
+ .incbin "user-flat/memcap.bin"
+ .global _uprog_memcap_end
+_uprog_memcap_end:
+ .balign 8
  .quad 0
  .quad 0

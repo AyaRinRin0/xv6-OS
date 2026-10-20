@@ -25,7 +25,8 @@ kernel/kernel: $(OBJS) kernel/kernel.ld
 .PHONY: kernel
 kernel: kernel/kernel
 
-%.o: %.c kernel/riscv.h kernel/course_sid.h kernel/defs.h
+%.o: %.c kernel/riscv.h kernel/course_sid.h kernel/defs.h \
+      kernel/types.h kernel/memlayout.h kernel/proc.h kernel/vm.h
 	$(CC) $(CFLAGS) -Ikernel -c -o $@ $<
 
 %.o: %.S
@@ -58,7 +59,7 @@ clean:
 # 用户程序由本规则链编译为平铺二进制,经 userimg.S 内嵌进内核镜像;
 # 你的 sys_exec 从内嵌程序表按名字查找并加载(表格式见下方注释)。
 
-UPROGS = sh hi spin badecall bufstorm
+UPROGS = sh hi spin badecall bufstorm badaccess memcap
 
 OBJCOPY ?= riscv64-unknown-elf-objcopy
 

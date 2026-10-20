@@ -28,63 +28,25 @@ argaddr(int n, uint64 *ip)
   return 0;
 }
 
-static int
-copyin(void *dst, uint64 srcva, uint64 len)
-{
+static int argstr(int n, char *dst, uint64 len) {
   struct proc *p = myproc();
-  uchar *d = dst;
-  while(len) {
-    uint64 pa = walkaddr(p->pagetable, srcva);
-    uint64 n;
-    if(pa == 0) return -1;
-    n = 4096 - (srcva & 4095);
-    if(n > len) n = len;
-    memmove(d, (void *)pa, n);
-    len -= n; d += n; srcva += n;
-  }
-  return 0;
-}
+  uint64 src = argraw(n);
 
-static int
-copyout(uint64 dstva, const void *src, uint64 len)
-{
-  struct proc *p = myproc();
-  const uchar *s = src;
-  while(len) {
-    uint64 pa = walkaddr(p->pagetable, dstva);
-    uint64 n;
-    if(pa == 0) return -1;
-    n = 4096 - (dstva & 4095);
-    if(n > len) n = len;
-    memmove((void *)pa, s, n);
-    len -= n; s += n; dstva += n;
-  }
-  return 0;
-}
-
-static int
-argstr(int n, char *buf, int max)
-{
-  uint64 va;
-  int i;
-  argaddr(n, &va);
-  for(i = 0; i < max; i++) {
-    if(copyin(&buf[i], va + i, 1) < 0) return -1;
-    if(buf[i] == 0) return 0;
-  }
-  return -1;
+  return copyinstr(p->pagetable, p->sz, dst, src, len);
 }
 
 static uint64
 sys_write(void)
 {
+  struct proc *p = myproc();
+
   uint64 va;
   int fd, n, i;
   char c;
   argint(0, &fd); argaddr(1, &va); argint(2, &n);
   if(fd != 1 || n < 0) return -1;
   for(i = 0; i < n; i++) {
-    if(copyin(&c, va + i, 1) < 0) return -1;
+    if(copyin(p->pagetable, p->sz, &c, va + i, 1) < 0) return -1;
     consputc(c);
   }
   return n;
@@ -93,6 +55,8 @@ sys_write(void)
 static uint64
 sys_read(void)
 {
+  struct proc *p = myproc();
+
   uint64 va;
   int fd, n, got, i;
   char tmp[64];
@@ -103,7 +67,7 @@ sys_read(void)
     int want = n - got;
     if(want > (int)sizeof(tmp)) want = sizeof(tmp);
     i = consoleread(tmp, want);
-    if(i < 0 || copyout(va + got, tmp, i) < 0) return -1;
+    if(i < 0 || copyout(p->pagetable, p->sz, va + got, tmp, i) < 0) return -1;
     got += i;
     if(i < want) break;
   }
@@ -112,8 +76,21 @@ sys_read(void)
 
 static uint64 sys_fork(void) { return proc_fork(); }
 static uint64 sys_getpid(void) { return myproc()->pid; }
-static uint64 sys_wait(void) { return proc_wait(); }
+static uint64 sys_wait(void) {
+  uint64 va;
+  argaddr(0, &va);
+  return proc_wait(va);
+}
 static uint64 sys_uptime(void) { return ticks(); }
+
+static uint64
+sys_sbrk(void)
+{
+  int n, mode;
+  argint(0, &n);
+  argint(1, &mode);   // lab3: eager only; mode is accepted for ABI compat
+  return proc_sbrk(n);
+}
 
 static uint64
 sys_exec(void)
@@ -150,6 +127,7 @@ syscall(void)
   case SYS_read:   ret = sys_read(); break;
   case SYS_exec:   ret = sys_exec(); break;
   case SYS_getpid: ret = sys_getpid(); break;
+  case SYS_sbrk:   ret = sys_sbrk(); break;
   case SYS_uptime: ret = sys_uptime(); break;
   case SYS_write:  ret = sys_write(); break;
   }

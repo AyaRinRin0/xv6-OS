@@ -13,13 +13,17 @@
  *     不满足时写入会被硬件静默丢弃)。
  */
 
+
+#include "types.h"
+#include "riscv.h"
 #include "defs.h"
 #include "course_sid.h"
-#include "riscv.h"
 
 int main() {
     printf("OSLAB1 sid=%ld mod97=0x%lx\n", COURSE_SID, (COURSE_SID % 97));
-    vm_init();
+    kinit();
+    kvminit();
+    kvminithart();
     procinit();
     plicinit();
     uartinit();

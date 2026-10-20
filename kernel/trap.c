@@ -69,6 +69,7 @@ usertrap(void)
            p->pid, scause, p->trapframe->epc, r_stval());
     proc_exit(-1);
   }
+
   usertrapret();
 }
 

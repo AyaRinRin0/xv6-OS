@@ -16,6 +16,7 @@
 #include <stdarg.h>
 
 #include "types.h"
+#include "riscv.h"
 #include "defs.h"
 
 static char digits[] = "0123456789abcdef";
@@ -115,4 +116,9 @@ int printf(char *fmt, ...) {
     va_end(ap);
 
     return 0;
+}
+
+void panic(char *s) {
+    printf("panic: %s\n", s);
+    for (;;) ;
 }

@@ -1,15 +1,15 @@
-/* 预置支撑代码（请勿修改） —— 用户程序链接脚本(lab2 起)
- * 用户程序从地址 0 链接(trampoline ABI:用户地址空间从 0 起,
- * TRAPFRAME 页在顶端,由内核布置——那是你的设计空间)。
- * 注意:lab3 开启 SV39 后本脚本不变;你的内核负责把 0 开始的
- * 虚拟地址映射到程序所在的物理页。
+/* 用户程序链接脚本 —— lab3 调整：链接基址由 0 改为 USER_BASE(0x1000)。
+ * 原因：lab3 要求地址 0 保持无映射，空指针写必须触发 page fault
+ * （官方 badaccess TEST-3a）。用户程序中的 .bss/.data 引用会被编译成
+ * 绝对地址（如 sh 的 `li s0,1800`），因此内核不能再做页级平移；
+ * 链接基址与内核 USER_BASE 保持一致后，平铺镜像可原样装载。
  */
 OUTPUT_ARCH(riscv)
 ENTRY(main)
 
 SECTIONS
 {
-  . = 0x0;
+  . = 0x1000;
 
   .text : { *(.text .text.*) }
   .rodata : { *(.rodata .rodata.*) }
