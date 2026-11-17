@@ -19,6 +19,8 @@
 #include "defs.h"
 #include "course_sid.h"
 
+extern char kernelvec[];
+
 int main() {
     printf("OSLAB1 sid=%ld mod97=0x%lx\n", COURSE_SID, (COURSE_SID % 97));
     kinit();
@@ -28,6 +30,10 @@ int main() {
     plicinit();
     uartinit();
     timerinit();
+    // 调度器会在空闲时开中断；进入 scheduler() 之前必须先装好
+    // 内核陷阱向量，否则第一个时钟中断会跳到未初始化的 stvec。
+    w_stvec((uint64)kernelvec);
     userinit();
+    scheduler();
     return 0;
 }

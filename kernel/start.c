@@ -45,6 +45,10 @@ void start() {
     w_pmpaddr0(0x3fffffffffffffull);
     w_pmpcfg0(0xf);
 
-    // 6.mret：jump to main and go back to S mode
+    // 6.内核态 tp 保存 hartid，供 cpuid()/mycpu() 使用。
+    //   uservec 会在每次陷入内核时从 trapframe 重新装入该值。
+    w_tp(r_mhartid());
+
+    // 7.mret：jump to main and go back to S mode
     asm volatile("mret");
 }

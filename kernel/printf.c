@@ -17,7 +17,9 @@
 
 #include "types.h"
 #include "riscv.h"
+#include "proc.h"
 #include "defs.h"
+
 
 static char digits[] = "0123456789abcdef";
 

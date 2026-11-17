@@ -71,5 +71,45 @@ _uprog_memcap_start:
  .global _uprog_memcap_end
 _uprog_memcap_end:
  .balign 8
+ .quad _uprog_bench_start
+ .quad _uprog_bench_end
+ .asciz "bench"
+ .balign 8
+ .global _uprog_bench_start
+_uprog_bench_start:
+ .incbin "user-flat/bench.bin"
+ .global _uprog_bench_end
+_uprog_bench_end:
+ .balign 8
+ .quad _uprog_lottery_test_start
+ .quad _uprog_lottery_test_end
+ .asciz "lottery_test"
+ .balign 8
+ .global _uprog_lottery_test_start
+_uprog_lottery_test_start:
+ .incbin "user-flat/lottery_test.bin"
+ .global _uprog_lottery_test_end
+_uprog_lottery_test_end:
+ .balign 8
+ .quad _uprog_stride_test_start
+ .quad _uprog_stride_test_end
+ .asciz "stride_test"
+ .balign 8
+ .global _uprog_stride_test_start
+_uprog_stride_test_start:
+ .incbin "user-flat/stride_test.bin"
+ .global _uprog_stride_test_end
+_uprog_stride_test_end:
+ .balign 8
+ .quad _uprog_prio_test_start
+ .quad _uprog_prio_test_end
+ .asciz "prio_test"
+ .balign 8
+ .global _uprog_prio_test_start
+_uprog_prio_test_start:
+ .incbin "user-flat/prio_test.bin"
+ .global _uprog_prio_test_end
+_uprog_prio_test_end:
+ .balign 8
  .quad 0
  .quad 0

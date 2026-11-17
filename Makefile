@@ -13,6 +13,8 @@ OBJS = \
 	kernel/main.o \
 	kernel/vm.o \
 	kernel/proc.o \
+	kernel/spinlock.o \
+	kernel/swtch.o \
 	kernel/trap.o \
 	kernel/syscall.o \
 	kernel/kernelvec.o \
@@ -36,15 +38,8 @@ kernel: kernel/kernel
 qemu: kernel/kernel
 	$(QEMU) -machine virt -bios none -kernel kernel/kernel -nographic
 
-# lab1 脚本检测输出
-FILE_PATH = expect_banner.txt
-
-check_lab1:
-	python3 check_expect.py 2024302111419 $(FILE_PATH)
-
 clean:
 	rm -f kernel/*.o kernel/kernel
-
 
 # 预置构建配置 —— lab2 Makefile 升级集成片段(请勿修改本规则本身;
 # 合并方式:把下面全部规则并入你的 Makefile,并把 kernel/userimg.o
@@ -59,7 +54,18 @@ clean:
 # 用户程序由本规则链编译为平铺二进制,经 userimg.S 内嵌进内核镜像;
 # 你的 sys_exec 从内嵌程序表按名字查找并加载(表格式见下方注释)。
 
-UPROGS = sh hi spin badecall bufstorm badaccess memcap
+UPROGS = \
+	sh \
+	hi \
+	spin \
+	badecall \
+	bufstorm \
+	badaccess \
+	memcap \
+	bench \
+	lottery_test \
+	stride_test \
+	prio_test \
 
 OBJCOPY ?= riscv64-unknown-elf-objcopy
 

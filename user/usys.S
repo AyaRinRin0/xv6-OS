@@ -110,3 +110,23 @@ sync:
  li a7, SYS_sync
  ecall
  ret
+.global schedstat
+schedstat:
+ li a7, SYS_schedstat
+ ecall
+ ret
+.global time_rdtime
+time_rdtime:
+ li a7, SYS_time_rdtime
+ ecall
+ ret
+.global setickets
+setickets:
+ li a7, SYS_setickets
+ ecall
+ ret
+.global setpriority
+setpriority:
+ li a7, SYS_setpriority
+ ecall
+ ret

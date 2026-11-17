@@ -84,6 +84,64 @@ static uint64 sys_wait(void) {
 static uint64 sys_uptime(void) { return ticks(); }
 
 static uint64
+sys_pause(void)
+{
+  int n;
+  argint(0, &n);
+  return proc_pause(n);
+}
+
+static uint64
+sys_kill(void)
+{
+  int pid;
+  argint(0, &pid);
+  return proc_kill(pid);
+}
+
+static uint64
+sys_time_rdtime(void)
+{
+  return r_time();
+}
+
+static uint64
+sys_setickets(void)
+{
+  int n;
+  argint(0, &n);
+  return proc_setickets(n);
+}
+
+static uint64
+sys_setpriority(void)
+{
+  int n;
+  argint(0, &n);
+  return proc_setpriority(n);
+}
+
+static uint64
+sys_schedstat(void)
+{
+  struct proc *p = myproc();
+  int pid, cpu, slice;
+  uint64 cp_va, sl_va;
+
+  argint(0, &pid);
+  argaddr(1, &cp_va);
+  argaddr(2, &sl_va);
+
+  if(proc_schedstat(pid, &cpu, &slice) < 0)
+    return -1;
+  if(copyout(p->pagetable, p->sz, cp_va, (char *)&cpu, sizeof(cpu)) < 0)
+    return -1;
+  if(copyout(p->pagetable, p->sz, sl_va, (char *)&slice, sizeof(slice)) < 0)
+    return -1;
+  return 0;
+}
+
+static uint64
 sys_sbrk(void)
 {
   int n, mode;
@@ -130,6 +188,12 @@ syscall(void)
   case SYS_sbrk:   ret = sys_sbrk(); break;
   case SYS_uptime: ret = sys_uptime(); break;
   case SYS_write:  ret = sys_write(); break;
+  case SYS_kill:   ret = sys_kill(); break;
+  case SYS_pause:  ret = sys_pause(); break;
+  case SYS_schedstat: ret = sys_schedstat(); break;
+  case SYS_time_rdtime: ret = sys_time_rdtime(); break;
+  case SYS_setickets: ret = sys_setickets(); break;
+  case SYS_setpriority: ret = sys_setpriority(); break;
   }
   myproc()->trapframe->a0 = ret;
 }

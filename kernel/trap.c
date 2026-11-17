@@ -5,16 +5,8 @@
 #include "defs.h"
 
 extern char kernelvec[];
-static volatile uint64 nticks;
 
-uint64
-ticks(void)
-{
-  return nticks;
-}
-
-void
-plicinit(void)
+void plicinit(void)
 {
   *(volatile uint32 *)PLIC_PRIORITY = 1;
   *(volatile uint32 *)(PLIC_PRIORITY + UART0_IRQ * 4) = 1;
@@ -22,17 +14,24 @@ plicinit(void)
   *(volatile uint32 *)PLIC_SPRIORITY(0) = 0;
 }
 
-void
-timerinit(void)
+void timerinit(void)
 {
   w_stimecmp(r_time() + 1000000);
 }
 
-static int
-devintr(void)
+// chehck if it's an external interrupt or software interrupt,
+// and handle it.
+// returns 2 if timer interrupt,
+// 1 if other device,
+// 0 if not recognized.
+int devintr(void)
 {
   uint64 scause = r_scause();
+
   if(scause == (1L << 63 | 9)) {
+    // this is a supervisor external interrupt, vai PLIC
+
+    // irq indicates which device interrupted
     int irq = *(volatile uint32 *)PLIC_SCLAIM(0);
     if(irq == UART0_IRQ)
       uartintr();
@@ -41,40 +40,58 @@ devintr(void)
     return 1;
   }
   if(scause == (1L << 63 | 5)) {
-    nticks++;
+    clock_tick();
     w_stimecmp(r_time() + 1000000);
     return 2;
   }
   return 0;
 }
 
-void
-usertrap(void)
+void usertrap(void)
 {
-  struct proc *p = myproc();
-  uint64 scause;
+  int which_dev = 0;
 
-  if(r_sstatus() & SSTATUS_SPP) {
-    printf("usertrap: not from user\n");
-    for(;;) ;
-  }
+  if(r_sstatus() & SSTATUS_SPP)
+    panic("usertrap: not from user\n");
+
+  // send interrupts and exceptions to kerneltrap()
+  // since we're now in the kernel
   w_stvec((uint64)kernelvec);
+
+  struct proc *p = myproc();
   p->trapframe->epc = r_sepc();
+
+  uint64 scause;
   scause = r_scause();
+
   if(scause == 8) {
+    // system call
+
     p->trapframe->epc += 4;
+
     syscall();
-  } else if(devintr() == 0) {
+  } else if((which_dev = devintr()) != 0) {
+    // ok
+  } else {
     printf("usertrap: pid %d scause=%lx sepc=%lx stval=%lx\n",
            p->pid, scause, p->trapframe->epc, r_stval());
     proc_exit(-1);
   }
 
+  // give up the CPU if this is a timer interrupt
+  if (which_dev == 2) {
+    p->cpu_ticks++;
+    p->last_slice_ticks++;
+    yield();
+  }
+
+  if(p->killed)
+    proc_exit(-1);
+
   usertrapret();
 }
 
-void
-kerneltrap(void)
+void kerneltrap(void)
 {
   if(devintr() == 0) {
     printf("kerneltrap: scause=%lx sepc=%lx stval=%lx\n",

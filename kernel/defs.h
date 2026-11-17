@@ -1,3 +1,17 @@
+// clang-format off
+struct context;
+struct spinlock;
+struct cpu;
+struct proc;
+
+// spinlock.c
+void initlock(struct spinlock *, char *);
+void acquire(struct spinlock *);
+void release(struct spinlock *);
+int holding(struct spinlock *);
+void push_off(void);
+void pop_off(void);
+
 // concole.c
 void consputc(int c);
 void uartinit(void);
@@ -16,6 +30,19 @@ void usertrapret(void) __attribute__((noreturn));
 void procinit(void);
 void userinit(void);
 struct proc *myproc(void);
+struct cpu *mycpu(void);
+int cpuid(void);
+void scheduler(void) __attribute__((noreturn));
+void sched(void);
+void forkret(void);
+void sleep(void *, struct spinlock *);
+void wakeup(void *);
+int proc_pause(int);
+int proc_kill(int);
+int proc_schedstat(int, int *, int *);
+int proc_setickets(int);
+int proc_setpriority(int);
+void clock_tick(void);
 int proc_fork(void);
 int proc_exec(const char *name);
 void proc_exit(int status) __attribute__((noreturn));
@@ -24,13 +51,15 @@ int proc_sbrk(int);
 void proc_mapstacks(pagetable_t);
 int either_copyout(int, uint64,void *, uint64);
 int either_copyin(void * dst, int, uint64, uint64);
+void yield(void);
+
 
 // syscall.c
 void syscall(void);
 
 // printf.c
 int printf(char *fmt, ...);
-void panic(char *);
+void panic(char *) __attribute__((noreturn));
 
 // vm.c
 void kvminit(void);
@@ -52,3 +81,6 @@ void dump_pagetable(pagetable_t);
 void *memset(void *dst, int c, uint64 n);
 void *memmove(void *dst, const void *src, uint64 n);
 int strcmp(const char *a, const char *b);
+
+// swtch.S
+void swtch(struct context *, struct context *);

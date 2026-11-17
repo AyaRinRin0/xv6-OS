@@ -17,6 +17,7 @@
 #include "memlayout.h"
 #include "course_sid.h"
 #include "riscv.h"
+#include "proc.h"
 #include "defs.h"
 
 // the UART control registers are memory-mapped at address UART0.

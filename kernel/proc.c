@@ -7,8 +7,6 @@
 #include "defs.h"
 #include "course_sid.h"
 
-#define LAB2_NPROC 8
-
 struct uprog {
   uint64 start;
   uint64 end;
@@ -17,9 +15,20 @@ struct uprog {
 
 static void freeproc(struct proc *);
 
-static struct proc procs[LAB2_NPROC];
-static struct proc *current;
+// Per-CPU state. Only cpus[0] is used in the single-core baseline, but the
+// array keeps mycpu()/cpuid() faithful to the xv6 scheduling model.
+struct cpu cpus[NCPU];
+
+static struct proc procs[NPROC];
+static struct spinlock wait_lock;
+static struct spinlock ticks_lock;
+static uint64 tick_count;       // protected by ticks_lock; ticks() reads it unlocked
+static uint64 sched_seq;        // dispatch order, for round-robin tie-breaks
 static int nextpid = 1;
+
+#define PRIO_LOW         0
+#define PRIO_HIGH        1
+#define PRIO_AGING_TICKS 8
 
 extern struct uprog _uprog_table[];
 extern char trampoline[];
@@ -27,11 +36,25 @@ extern char uservec[];
 extern void userret(uint64);
 extern uint64 *kernel_pagetable;
 
-// 目前未实现进程调度
+uint64
+ticks(void)
+{
+  return tick_count;
+}
+
+// Called from the timer interrupt (user or kernel context).
+void
+clock_tick(void)
+{
+  acquire(&ticks_lock);
+  tick_count++;
+  wakeup(&tick_count);
+  release(&ticks_lock);
+}
 
 void proc_mapstacks(pagetable_t kpgtbl) {
   struct proc *p;
-  for (p = procs; p < &procs[LAB2_NPROC]; p++) {
+  for (p = procs; p < &procs[NPROC]; p++) {
     char *pa = kalloc();
     if (pa == 0)
       panic("kalloc");
@@ -187,25 +210,37 @@ int allocpid() {
   return pid;
 }
 
-// 从进程表中分配一个空闲的进程结构体，并做初始化工作
+// 从进程表中分配一个空闲的进程结构体，并做初始化工作。
+// 成功时返回时仍持有 p->lock，调用方完成剩余装配后再释放并把状态
+// 改成 RUNNABLE；这样调度器不会看到半初始化的进程。
 static struct proc *
 allocproc(void)
 {
   struct proc *p;
 
-  for(p = procs; p < &procs[LAB2_NPROC]; p++) {
+  for(p = procs; p < &procs[NPROC]; p++) {
+    acquire(&p->lock);
     if(p->state == UNUSED) {
       p->pid = allocpid();
-      p->state = RUNNABLE;
+      p->state = USED;
       p->parent = 0;
+      p->chan = 0;
+      p->killed = 0;
       p->xstatus = 0;
       p->sz = 0;
       p->brk = 0;
-      p->wait_va = 0;
+      p->tickets = 7 + COURSE_SID % 13;
+      p->priority = PRIO_LOW;
+      p->base_priority = PRIO_LOW;
+      p->runnable_since = ticks();
+      p->last_dispatch_seq = 0;
+      p->cpu_ticks = 0;
+      p->last_slice_ticks = 0;
 
       // Allocate a trapframe page
       if ((p->trapframe = (struct trapframe *)kalloc()) == 0) {
         freeproc(p);
+        release(&p->lock);
         return 0;
       }
 
@@ -213,11 +248,18 @@ allocproc(void)
       p->pagetable = proc_pagetable(p);
       if (p->pagetable == 0) {
         freeproc(p);
+        release(&p->lock);
         return 0;
       }
 
-      return p;
+      // First scheduling episode enters at forkret with this kernel stack.
+      memset(&p->context, 0, sizeof(p->context));
+      p->context.ra = (uint64)forkret;
+      p->context.sp = p->kstack + PGSIZE;
+
+      return p;     // still holding p->lock
     }
+    release(&p->lock);
   }
 
   return 0;
@@ -238,30 +280,50 @@ static void freeproc(struct proc *p) {
   // 后续trapframe->kernel_sp的设置依赖于该字段，因此不能clear
   p->parent = 0;
   p->pid = 0;
-  p->state = UNUSED;
-  p->trapframe = 0;
+  p->chan = 0;
+  p->killed = 0;
   p->xstatus = 0;
   p->sz = 0;
   p->brk = 0;
-  p->wait_va = 0;
+  p->state = UNUSED;
 }
 
-static void
-runproc(struct proc *p) __attribute__((noreturn));
-
-static void
-runproc(struct proc *p)
+int
+cpuid(void)
 {
-  current = p;
-  p->state = RUNNING;
-  usertrapret();
-  for(;;) ;
+  return r_tp();
+}
+
+struct cpu *
+mycpu(void)
+{
+  return &cpus[cpuid()];
 }
 
 struct proc *
 myproc(void)
 {
-  return current;
+  struct proc *p;
+
+  push_off();
+  p = mycpu()->proc;
+  pop_off();
+  return p;
+}
+
+// First code to run in a newly scheduled process. The scheduler switches
+// here holding p->lock; drop it before entering user space.
+void
+forkret(void)
+{
+  struct proc *p = myproc();
+
+  release(&p->lock);
+
+  if(p->killed)
+    proc_exit(-1);
+
+  usertrapret();
 }
 
 void
@@ -269,41 +331,50 @@ procinit(void)
 {
   struct proc *p;
 
-  for (p = procs; p < &procs[LAB2_NPROC]; p++) {
+  initlock(&wait_lock, "wait");
+  initlock(&ticks_lock, "ticks");
+
+  for (p = procs; p < &procs[NPROC]; p++) {
+    initlock(&p->lock, "proc");
     p->state = UNUSED;
     p->kstack = KSTACK((int)(p - procs));
   }
 }
 
-// 加载sh镜像，并运行sh
+// 加载sh镜像，并把它放入运行队列；真正的第一次调度由 scheduler() 完成。
 void
 userinit(void)
 {
   struct proc *p = allocproc();
   uint64 sz = 0, brk = 0;
 
-  if (p == 0 || load_image(p, p->pagetable, "sh", &sz, &brk) < 0) {
-    if (p) {
-      p->sz = sz;                 // 已映射前缀，供 freeproc 精确回收
-      freeproc(p);
-    }
+  if (p == 0) {
+    printf("proc: cannot allocate sh\n");
+    for(;;) ;
+  }
+
+  if (load_image(p, p->pagetable, "sh", &sz, &brk) < 0) {
+    p->sz = sz;                 // 已映射前缀，供 freeproc 精确回收
+    freeproc(p);
+    release(&p->lock);
     printf("proc: cannot create sh\n");
     for(;;) ;
   }
 
   p->sz = sz;
   p->brk = brk;
+  p->state = RUNNABLE;
+  p->runnable_since = ticks();
+  release(&p->lock);
 
   // 观测规范：第一个用户进程装配完成后自动 dump 一次。
   dump_pagetable(p->pagetable);
-
-  runproc(p);
 }
 
 int
 proc_exec(const char *name)
 {
-  struct proc *p = current;
+  struct proc *p = myproc();
   uint64 sz = 0, brk = 0;
   pagetable_t npt;
 
@@ -329,41 +400,242 @@ proc_exec(const char *name)
 int
 proc_fork(void)
 {
-  struct proc *p = current;
-  struct proc *np = allocproc();
+  struct proc *p = myproc();
+  struct proc *np = allocproc();   // np->lock is held
   if(np == 0)
     return -1;
 
   if (uvmcopy(p->pagetable, np->pagetable, p->sz) < 0) {
     freeproc(np);
+    release(&np->lock);
     return -1;
   }
-  memmove(np->trapframe, p->trapframe, sizeof(*p->trapframe));
+  memmove(np->trapframe, p->trapframe, sizeof(*np->trapframe));
 
   np->sz = p->sz;
   np->brk = p->brk;
   np->parent = p;
+  np->tickets = p->tickets;
+  np->base_priority = p->base_priority;
+  np->priority = p->base_priority;  // do not inherit an aging boost
+  np->runnable_since = ticks();
   np->trapframe->a0 = 0;
-  np->state = RUNNABLE;
+  np->state = RUNNABLE;             // visible to the scheduler only now
+  release(&np->lock);
   return np->pid;
+}
+
+// Atomically release lk and put the current process to sleep on chan.
+// The caller must hold lk while checking the sleep condition. On return
+// lk is held again and the process is RUNNING.
+void
+sleep(void *chan, struct spinlock *lk)
+{
+  struct proc *p = myproc();
+
+  if(lk != &p->lock) {
+    acquire(&p->lock);
+    release(lk);
+  }
+
+  p->priority = p->base_priority;   // a sleeping process keeps no aging boost
+  p->chan = chan;
+  p->state = SLEEPING;
+
+  sched();
+
+  p->chan = 0;
+
+  if(lk != &p->lock) {
+    release(&p->lock);
+    acquire(lk);
+  }
+}
+
+// Wake all processes sleeping on chan.
+void
+wakeup(void *chan)
+{
+  struct proc *p;
+
+  for(p = procs; p < &procs[NPROC]; p++) {
+    acquire(&p->lock);
+    if(p->state == SLEEPING && p->chan == chan) {
+      p->state = RUNNABLE;
+      p->priority = p->base_priority;
+      p->runnable_since = ticks();
+    }
+    release(&p->lock);
+  }
+}
+
+// Switch from the current process to the scheduler. The caller must hold
+// exactly p->lock and interrupts must be disabled.
+void
+sched(void)
+{
+  struct proc *p = myproc();
+
+  if(!holding(&p->lock))
+    panic("sched p->lock");
+  if(mycpu()->noff != 1)
+    panic("sched locks");
+  if(p->state == RUNNING)
+    panic("sched running");
+  if(intr_get())
+    panic("sched interruptible");
+
+  int intena = mycpu()->intena;
+  swtch(&p->context, &mycpu()->context);
+  mycpu()->intena = intena;
+}
+
+// Policy 9: two priority levels + aging. Larger numeric value wins.
+// A low-priority RUNNABLE process that has waited PRIO_AGING_TICKS is
+// promoted one level, so it cannot be starved by high-priority processes.
+static struct proc *
+pick_next(void)
+{
+  struct proc *best = 0;
+  struct proc *p;
+  int bestprio = -1;
+  uint64 bestseq = 0;
+  uint64 now = ticks();
+
+  for(p = procs; p < &procs[NPROC]; p++) {
+    acquire(&p->lock);
+    if(p->state == RUNNABLE) {
+      if(p->priority < PRIO_HIGH &&
+         now - p->runnable_since >= PRIO_AGING_TICKS) {
+        p->priority++;
+        p->runnable_since = now;
+      }
+      if(best == 0 || p->priority > bestprio ||
+         (p->priority == bestprio && p->last_dispatch_seq < bestseq)) {
+        best = p;
+        bestprio = p->priority;
+        bestseq = p->last_dispatch_seq;
+      }
+    }
+    release(&p->lock);
+  }
+  return best;
+}
+
+// Per-CPU scheduler. Runs forever on the boot stack, switching to the
+// most eligible RUNNABLE process. Interrupts are enabled when idle so the
+// timer can advance ticks and wake sleepers.
+void
+scheduler(void)
+{
+  struct cpu *c = mycpu();
+  struct proc *p;
+
+  c->proc = 0;
+  for(;;) {
+    intr_on();
+
+    p = pick_next();
+    if(p == 0)
+      continue;
+
+    acquire(&p->lock);
+    if(p->state == RUNNABLE) {
+      p->state = RUNNING;
+      p->last_slice_ticks = 0;       // ABI: reset on dispatch
+      p->last_dispatch_seq = ++sched_seq;
+      p->runnable_since = ticks();
+      c->proc = p;
+      swtch(&c->context, &p->context);
+      c->proc = 0;
+    }
+    release(&p->lock);
+  }
+}
+
+// Give up the CPU for one scheduling round.
+void
+yield(void)
+{
+  struct proc *p = myproc();
+
+  acquire(&p->lock);
+  p->state = RUNNABLE;
+
+  p->priority = p->base_priority;    // an aging boost lasts one dispatch
+  p->runnable_since = ticks();
+  sched();
+  release(&p->lock);
 }
 
 int
 proc_wait(uint64 va)
 {
-  int i;
-  struct proc *p = current;
-  for(i = 0; i < LAB2_NPROC; i++) {
-    struct proc *c = &procs[i];
-    if(c->parent != p)
-      continue;
-    if(c->state == RUNNABLE) {
-      p->wait_va = va;          // 子进程 exit 时把状态拷贝到这里
-      p->state = WAITING;
-      runproc(c);               // 直接切换；子进程 exit 后切回父进程
+  struct proc *p = myproc();
+
+  acquire(&wait_lock);
+  for(;;) {
+    int havekids = 0;
+    struct proc *z = 0;
+
+    for(int i = 0; i < NPROC; i++) {
+      struct proc *c = &procs[i];
+      acquire(&c->lock);
+      if(c->parent == p) {
+        havekids = 1;
+        if(c->state == ZOMBIE) {
+          z = c;               // keep c->lock held for reaping
+          break;
+        }
+      }
+      release(&c->lock);
     }
+
+    if(z) {
+      int pid = z->pid;
+      int st = z->xstatus;
+
+      if(va != 0 &&
+         copyout(p->pagetable, p->sz, va, (char *)&st, sizeof(st)) < 0) {
+        release(&z->lock);
+        release(&wait_lock);
+        return -1;             // child remains a zombie; wait is retryable
+      }
+
+      freeproc(z);
+      release(&z->lock);
+      release(&wait_lock);
+      return pid;
+    }
+
+    if(!havekids || p->killed) {
+      release(&wait_lock);
+      return -1;
+    }
+
+    sleep(p, &wait_lock);      // chan == parent proc pointer
   }
-  return -1;
+}
+
+// Exit the current process, leaving it as a ZOMBIE for its parent to reap.
+void
+proc_exit(int status)
+{
+  struct proc *p = myproc();
+  struct proc *parent = p->parent;
+
+  acquire(&wait_lock);
+
+  if(parent)
+    wakeup(parent);
+
+  acquire(&p->lock);
+  p->xstatus = status;
+  p->state = ZOMBIE;
+  release(&wait_lock);
+
+  sched();
+  panic("zombie exit");
 }
 
 // 扩展堆。返回旧的 brk（成功）或 -1（失败）。
@@ -372,7 +644,7 @@ proc_wait(uint64 va)
 int
 proc_sbrk(int n)
 {
-  struct proc *p = current;
+  struct proc *p = myproc();
   uint64 oldbrk, newbrk, start, end, va;
 
   if (p == 0 || n < 0)
@@ -414,32 +686,109 @@ fail:
   return -1;
 }
 
-void
-proc_exit(int status)
+// Sleep for n timer ticks. The tick counter and channel are private to
+// this file; the timer wakes every pause() sleeper each tick.
+int
+proc_pause(int n)
 {
-  struct proc *p = current;
-  struct proc *parent = p->parent;
-  int pid = p->pid;
+  struct proc *p = myproc();
+  uint64 target;
 
-  p->xstatus = status;
-  if(parent) {
-    parent->trapframe->a0 = pid; // wait的返回值
+  if(n < 0)
+    return -1;
+  if(n == 0)
+    return 0;
 
-    // 在回收自身之前把退出状态写回父进程的 wait(int *) 指针。
-    // 失败（指针非法）不影响回收，父进程仍得到 pid。
-    if (parent->wait_va)
-      copyout(parent->pagetable, parent->sz, parent->wait_va,
-              (char *)&status, sizeof(status));
-    parent->wait_va = 0;
-    parent->state = RUNNABLE;
+  acquire(&ticks_lock);
+  target = tick_count + (uint64)n;
+  while(tick_count < target) {
+    if(p->killed) {
+      release(&ticks_lock);
+      return -1;
+    }
+    sleep(&tick_count, &ticks_lock);
   }
+  release(&ticks_lock);
+  return 0;
+}
 
-  freeproc(p);  // 用户页、页表、trapframe；kstack保留
-  if (parent)
-    runproc(parent);
+int
+proc_kill(int pid)
+{
+  struct proc *p;
 
-  printf("init exited\n");
-  for(;;) ;
+  for(p = procs; p < &procs[NPROC]; p++) {
+    acquire(&p->lock);
+    if(p->pid == pid && p->state != UNUSED && p->state != ZOMBIE) {
+      p->killed = 1;
+      if(p->state == SLEEPING) {
+        p->state = RUNNABLE;
+        p->runnable_since = ticks();
+      }
+      release(&p->lock);
+      return 0;
+    }
+    release(&p->lock);
+  }
+  return -1;
+}
+
+// pid == -1 means the calling process; already-exited processes return -1.
+int
+proc_schedstat(int pid, int *cpu, int *slice)
+{
+  struct proc *me = myproc();
+  struct proc *p;
+
+  if(pid == -1 || pid == me->pid) {
+    *cpu = me->cpu_ticks;
+    *slice = me->last_slice_ticks;
+    return 0;
+  }
+  if(pid <= 0)
+    return -1;
+
+  for(p = procs; p < &procs[NPROC]; p++) {
+    acquire(&p->lock);
+    if(p->pid == pid && p->state != UNUSED && p->state != ZOMBIE) {
+      *cpu = p->cpu_ticks;
+      *slice = p->last_slice_ticks;
+      release(&p->lock);
+      return 0;
+    }
+    release(&p->lock);
+  }
+  return -1;
+}
+
+int
+proc_setickets(int n)
+{
+  struct proc *p;
+
+  if(n < 1)
+    return -1;
+  p = myproc();
+  acquire(&p->lock);
+  p->tickets = n;
+  release(&p->lock);
+  return 0;
+}
+
+int
+proc_setpriority(int n)
+{
+  struct proc *p;
+
+  if(n < PRIO_LOW || n > PRIO_HIGH)
+    return -1;
+  p = myproc();
+  acquire(&p->lock);
+  p->base_priority = n;
+  p->priority = n;
+  p->runnable_since = ticks();
+  release(&p->lock);
+  return 0;
 }
 
 // userret前的准备工作：包括设置sstatus的标志位，设置epc等
@@ -447,8 +796,14 @@ proc_exit(int status)
 void
 usertrapret(void)
 {
-  struct proc *p = current;
+  struct proc *p = myproc();
   uint64 x;
+
+  // forkret() may arrive here with interrupts enabled (it just released
+  // p->lock).  Keep them off until sret: once stvec points at uservec,
+  // a kernel-mode timer trap would be mistaken for a user trap.
+  intr_off();
+
   p->trapframe->kernel_satp = MAKE_SATP(kernel_pagetable);
   p->trapframe->kernel_sp = (uint64)p->kstack + PGSIZE;
   p->trapframe->kernel_trap = (uint64)usertrap;
@@ -478,7 +833,7 @@ int either_copyout(int user_dst, uint64 dst, void *src, uint64 len) {
   }
 }
 
-// Copy from either a user address, or kernel address
+// Copy from either a user address, or kernel address,
 // depending on usr_src
 // Returns 0 on success, -1 on error
 int either_copyin(void *dst, int user_src, uint64 src, uint64 len) {
