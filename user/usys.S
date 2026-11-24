@@ -125,8 +125,8 @@ setickets:
  li a7, SYS_setickets
  ecall
  ret
-.global setpriority
-setpriority:
- li a7, SYS_setpriority
+.global pmc
+pmc:
+ li a7, SYS_pmc
  ecall
  ret

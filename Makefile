@@ -65,7 +65,9 @@ UPROGS = \
 	bench \
 	lottery_test \
 	stride_test \
-	prio_test \
+	cowpair \
+	echo \
+	zerocopy \
 
 OBJCOPY ?= riscv64-unknown-elf-objcopy
 

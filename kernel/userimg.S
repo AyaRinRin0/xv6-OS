@@ -101,15 +101,35 @@ _uprog_stride_test_start:
  .global _uprog_stride_test_end
 _uprog_stride_test_end:
  .balign 8
- .quad _uprog_prio_test_start
- .quad _uprog_prio_test_end
- .asciz "prio_test"
+ .quad _uprog_cowpair_start
+ .quad _uprog_cowpair_end
+ .asciz "cowpair"
  .balign 8
- .global _uprog_prio_test_start
-_uprog_prio_test_start:
- .incbin "user-flat/prio_test.bin"
- .global _uprog_prio_test_end
-_uprog_prio_test_end:
+ .global _uprog_cowpair_start
+_uprog_cowpair_start:
+ .incbin "user-flat/cowpair.bin"
+ .global _uprog_cowpair_end
+_uprog_cowpair_end:
+ .balign 8
+ .quad _uprog_echo_start
+ .quad _uprog_echo_end
+ .asciz "echo"
+ .balign 8
+ .global _uprog_echo_start
+_uprog_echo_start:
+ .incbin "user-flat/echo.bin"
+ .global _uprog_echo_end
+_uprog_echo_end:
+ .balign 8
+ .quad _uprog_zerocopy_start
+ .quad _uprog_zerocopy_end
+ .asciz "zerocopy"
+ .balign 8
+ .global _uprog_zerocopy_start
+_uprog_zerocopy_start:
+ .incbin "user-flat/zerocopy.bin"
+ .global _uprog_zerocopy_end
+_uprog_zerocopy_end:
  .balign 8
  .quad 0
  .quad 0
