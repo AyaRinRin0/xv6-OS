@@ -44,7 +44,7 @@ int proc_setickets(int);
 int proc_setpriority(int);
 void clock_tick(void);
 int proc_fork(void);
-int proc_exec(const char *name);
+int proc_exec(const char *name, uint64 uargv);
 void proc_exit(int status) __attribute__((noreturn));
 int proc_wait(uint64);
 int proc_sbrk(int);
@@ -81,6 +81,13 @@ void dump_pagetable(pagetable_t);
 void *memset(void *dst, int c, uint64 n);
 void *memmove(void *dst, const void *src, uint64 n);
 int strcmp(const char *a, const char *b);
+int cow_page(pagetable_t, uint64);
+int cow_alloc(pagetable_t, uint64);
+void kref_inc(uint64);
+int kref_get(uint64);
+int kcow_copy_count(void);
+int kshared_count(void);
+
 
 // swtch.S
 void swtch(struct context *, struct context *);

@@ -72,6 +72,11 @@ void usertrap(void)
     syscall();
   } else if((which_dev = devintr()) != 0) {
     // ok
+  } else if (scause == 15) { // store page fault
+    uint64 va = r_stval();
+    if (!(cow_page(p->pagetable, va) && cow_alloc(p->pagetable, va) == 0)) {
+      proc_exit(-1);
+    }
   } else {
     printf("usertrap: pid %d scause=%lx sepc=%lx stval=%lx\n",
            p->pid, scause, p->trapframe->epc, r_stval());

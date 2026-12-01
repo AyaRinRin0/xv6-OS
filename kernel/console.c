@@ -39,8 +39,20 @@ static int emitted = 0;
 #define THROTTLE_PERIOD (16 + COURSE_SID % 16)
 #define NOP_TIMES 10 // 节流时nop循环次数
 
+/* 已提交的完整行：环形队列，reader 只能消费 [rpos, wpos)。 */
 static char input[LAB2_BUF_SIZE];
-static uint rpos, wpos;
+static uint rpos;   // 读取位置
+static uint wpos;   // 提交位置
+
+/* 当前正在编辑的一行：线性缓冲，支持行内光标。 */
+static char line[LAB2_BUF_SIZE];
+static int  len;    // 已输入字符数
+static int  cur;    // 光标位置 0..len（0 是行首，即提示符之后）
+
+/* ESC 序列解析状态 */
+enum { ESC_NONE, ESC_GOT_ESC, ESC_GOT_CSI };
+static int escstate;
+static int escnum;  // CSI 数字参数（用于识别 Delete = 3~）
 
 // write a byte to the uart without using interrupts.
 // it spins waiting for the uart's output register to be empty.
@@ -69,25 +81,172 @@ uartinit(void)
     WriteReg(IER, 1);
 }
 
+static void
+cursor_left(int n)
+{
+    while(n-- > 0)
+        consputc('\b');
+}
+
+/* 从 from 重发到行尾，再把光标退回 want（相对当前视觉位置）。 */
+static void
+redraw_tail(int from, int want)
+{
+    for(int i = from; i < len; i++)
+        consputc(line[i]);
+    cursor_left(len - want);
+}
+
+static void
+line_insert(int c)
+{
+    if(len >= LAB2_BUF_SIZE - 1)
+        return;                         // 行满
+    memmove(&line[cur + 1], &line[cur], len - cur);
+    line[cur] = c;
+    len++;
+    cur++;
+    consputc(c);
+    redraw_tail(cur, cur);
+}
+
+static void
+line_backspace(void)
+{
+    if(cur == 0)
+        return;
+    memmove(&line[cur - 1], &line[cur], len - cur);
+    len--;
+    cur--;
+    consputc('\b');
+    for(int i = cur; i < len; i++)
+        consputc(line[i]);
+    consputc(' ');                      // 擦掉行尾残留
+    cursor_left(len + 1 - cur);
+}
+
+static void
+line_delete(void)                       // Delete 键：删光标处字符
+{
+    if(cur >= len)
+        return;
+    memmove(&line[cur], &line[cur + 1], len - cur - 1);
+    len--;
+    for(int i = cur; i < len; i++)
+        consputc(line[i]);
+    consputc(' ');
+    cursor_left(len + 1 - cur);
+}
+
+static void line_left(void)  { if(cur > 0)   { cur--; consputc('\b'); } }
+static void line_right(void) { if(cur < len) { consputc(line[cur]); cur++; } }
+static void line_home(void)  { cursor_left(cur); cur = 0; }
+static void line_end(void)   { while(cur < len) { consputc(line[cur]); cur++; } }
+
+/* 把当前行 + '\n' 提交给 reader。 */
+static void
+line_commit(void)
+{
+    int need = len + 1;
+
+    /* 环满时（提前输入太多）丢弃最旧的未读数据，保证本轮提交完整。 */
+    while((int)(wpos - rpos) + need > LAB2_BUF_SIZE)
+        rpos++;
+
+    for(int i = 0; i < len; i++) {
+        input[wpos % LAB2_BUF_SIZE] = line[i];
+        wpos++;
+    }
+    input[wpos % LAB2_BUF_SIZE] = '\n';
+    wpos++;
+
+    len = 0;
+    cur = 0;
+    consputc('\r');
+    consputc('\n');
+}
+
 void
 uartintr(void)
 {
     while(ReadReg(LSR) & LSR_RX_READY) {
         int c = ReadReg(THR);
-        /* QEMU's interactive console commpronly sends CR for Enter.  Echo it
-         * as a complete terminal newline; a bare CR would return to column
-         * zero and let the next program output overwrite "sh> command". */
-        if(c == '\r') {
-            consputc('\r');
-            consputc('\n');
-            c = '\n';
-        } else {
-            consputc(c);
+
+        /* 正在解析 ESC 序列：字节全部吞掉，不进入输入行。 */
+        if(escstate == ESC_GOT_ESC) {
+            if(c == '[' || c == 'O') {
+                escstate = ESC_GOT_CSI;
+                escnum = 0;
+            } else if(c == '\r' || c == '\n') {
+                escstate = ESC_NONE;
+                line_commit();
+            } else {
+                escstate = ESC_NONE;
+            }
+            continue;
         }
-        if(wpos - rpos < LAB2_BUF_SIZE) {
-            input[wpos % LAB2_BUF_SIZE] = c;
-            wpos++;
+        if(escstate == ESC_GOT_CSI) {
+            if(c >= '0' && c <= '9') {
+                escnum = escnum * 10 + (c - '0');
+                continue;
+            }
+            if(c == ';') {              // 参数分隔（Ctrl-方向键等），继续吞
+                escnum = 0;
+                continue;
+            }
+            if(c == '~') {
+                if(escnum == 3)
+                    line_delete();      // Delete
+                escstate = ESC_NONE;
+                continue;
+            }
+            if(c == '\r' || c == '\n') {
+                escstate = ESC_NONE;
+                line_commit();
+                continue;
+            }
+            switch(c) {
+            case 'A': break;            // ↑：历史暂未实现
+            case 'B': break;            // ↓
+            case 'C': line_right(); break;
+            case 'D': line_left(); break;
+            case 'H': line_home(); break;
+            case 'F': line_end(); break;
+            }
+            escstate = ESC_NONE;
+            continue;
         }
+
+        if(c == 0x1b) {                 // ESC 起始
+            escstate = ESC_GOT_ESC;
+            continue;
+        }
+
+        if(c == '\r' || c == '\n') {
+            line_commit();
+            continue;
+        }
+        if(c == 0x7f || c == '\b') {
+            line_backspace();
+            continue;
+        }
+        if(c == 0x01) { line_home(); continue; }        // Ctrl-A
+        if(c == 0x05) { line_end(); continue; }         // Ctrl-E
+        if(c == 0x15) {                                 // Ctrl-U：删到行首
+            while(cur > 0)
+                line_backspace();
+            continue;
+        }
+        if(c == 0x0b) {                                 // Ctrl-K：删到行尾
+            while(cur < len)
+                line_delete();
+            continue;
+        }
+
+        if(c == '\t')
+            c = ' ';                        // Tab 先按空格处理，保证列宽匹配
+        if(c >= 0x20 && c < 0x7f)
+            line_insert(c);
     }
 }
 
@@ -106,11 +265,9 @@ consoleread(char *dst, int n)
         }
         dst[got++] = input[rpos % LAB2_BUF_SIZE];
         rpos++;
-        /* LAB2_BUF_SEMANTICS 决定读者拿到数据后何时返回, 即"唤醒"的可观测形态。
-         * 单 hart 下阻塞靠 wfi 轮询, 缓冲区非空则读者必醒, 因此两种语义的差别
-         * 只能体现在返回时机上, 而无法体现在唤醒动作本身。 */
-        /* 行缓冲: 攒满一条终端记录才返回。这样 gets() 与 bufstorm 都不必等
-         * 目标缓冲区填满; 字符一律即时插入环形缓冲, 与语义无关。 */
+        /* 行缓冲：reader 只消费已提交到 wpos 的数据；未提交的半行留在
+         * [wpos, epos) 中由 uartintr 继续编辑。读到换行或读满目标缓冲区
+         * 就返回，与单 hart 下 wfi 轮询配合工作。 */
         if(dst[got - 1] == '\n' || dst[got - 1] == '\r')
             break;
     }

@@ -29,11 +29,20 @@ extern char kernel_end[];
 #define PAGE_INDEX(pa) (((uint64)(pa) - managed_start) / PGSIZE)
 #define PAGE_ADDR(i)   (managed_start + (uint64)(i) * PGSIZE)
 
+// Global page reference counter
+struct ref_stru {
+  struct spinlock lock;
+  uint cnt[NPAGES];
+} ref;
+
 static uint8 freemap[NPAGES / 8];
 static uint64 managed_start;   // PGROUNDUP(kernel_end)
 static uint64 total_pages;     // managed pages: [managed_start, PHYSTOP)
 static uint64 nfree;           // pages currently marked free
 static uint64 alloc_hint;      // search start, keeps the chosen order exact
+
+// lab5：kcow_copy_count
+static uint64 cow_copy_count;
 
 static int
 bit_get(uint64 i)
@@ -58,6 +67,9 @@ bit_clear(uint64 i)
 void
 kinit(void)
 {
+  // init ref spinlock
+  initlock(&ref.lock, "ref");
+
   managed_start = PGROUNDUP((uint64)kernel_end);
   total_pages = (PHYSTOP - managed_start) / PGSIZE;
 
@@ -132,6 +144,11 @@ kalloc(void)
   bit_clear((uint64)idx);
   nfree--;
 
+  // 置页引用计数为1
+  acquire(&ref.lock);
+  ref.cnt[idx] = 1;
+  release(&ref.lock);
+
   void *pa = (void *)PAGE_ADDR(idx);
   memset(pa, 5, PGSIZE);   // junk; callers that expose the page must zero it
   return pa;
@@ -147,6 +164,16 @@ kfree(void *pa)
     panic("kfree: invalid page");
 
   uint64 idx = PAGE_INDEX(a);
+  acquire(&ref.lock);
+  if (ref.cnt[idx] > 1) {   // 还有人共享，只减计数
+    ref.cnt[idx]--;
+    release(&ref.lock);
+    return;
+  }
+
+  ref.cnt[idx] = 0;
+  release(&ref.lock);
+
   if (bit_get(idx))
     panic("kfree: double free");
 
@@ -329,7 +356,7 @@ int uvmcopy(pagetable_t old, pagetable_t new, uint64 sz) {
   pte_t *pte;
   uint64 pa, i;
   uint flags;
-  char *mem;
+  uint cflags;
 
   for (i = 0; i < sz; i += PGSIZE) {
     if ((pte = walk(old, i, 0)) == 0) // leaf pte has not been alloacted
@@ -339,15 +366,19 @@ int uvmcopy(pagetable_t old, pagetable_t new, uint64 sz) {
 
     pa = PTE2PA(*pte);
     flags = PTE_FLAGS(*pte);
-    mem = kalloc();
-    if (mem == 0)
-      goto err;
-    memmove(mem, (char *)pa, PGSIZE);
+    cflags = flags;
 
-    if (mappages(new, i, (uint64)mem, PGSIZE, flags) < 0) {
-      kfree(mem);
+    if (flags & PTE_W)  // 可写页才转COW
+      cflags = (flags & ~PTE_W) | PTE_COW;
+
+    if (mappages(new, i, pa, PGSIZE, cflags) < 0)
       goto err;
-    }
+
+    *pte = PA2PTE(pa) | cflags;  // 父进程也降为只读 + COW
+
+    acquire(&ref.lock);
+    ref.cnt[PAGE_INDEX(pa)]++;
+    release(&ref.lock);
   }
 
   return 0;
@@ -488,9 +519,18 @@ int copyout(pagetable_t pagetable, uint64 psz, uint64 dstva, char *src, uint64 l
     }
 
     pte = walk(pagetable, va0, 0);
-    // forbid copyout over read-only user text pages.
-    if (pte == 0 || (*pte & PTE_W) == 0)
+    if (pte == 0)
       return -1;
+    // 只读页：text/guard 这类真只读页拒绝；COW 页先做写时复制再写。
+    if ((*pte & PTE_W) == 0) {
+      if (!cow_page(pagetable, va0))
+        return -1;
+      if (cow_alloc(pagetable, va0) < 0)
+        return -1;
+      pa0 = walkaddr(pagetable, va0);   // 可能换了物理页，重取
+      if (pa0 == 0)
+        return -1;
+    }
 
     n = PGSIZE - (dstva - va0);
     if (n > len)
@@ -586,4 +626,91 @@ int copyinstr(pagetable_t pagetable, uint64 psz, char *dst, uint64 srcva, uint64
   } else {
     return -1;
   }
+}
+
+// cow_alloc
+// Return 0 on success, -1 on error
+int cow_alloc(pagetable_t pt, uint64 va) {
+  pte_t* pte = walk(pt, va, 0); // 由于cow_alloc在cow_page成功后调用，故此时pte一定不为0
+  if (pte == 0 || (*pte & PTE_V) == 0)
+    return -1;
+
+  uint64 old_pa = PTE2PA(*pte);
+  uint64 flags = PTE_FLAGS(*pte);
+  uint64 idx = PAGE_INDEX(old_pa);
+
+  acquire(&ref.lock);
+  // 如果共享计数为1，清掉PTE_COW位，不需要分配新页
+  if (ref.cnt[idx] == 1) {
+    *pte = PA2PTE(old_pa) | ((flags & ~PTE_COW) | PTE_W);
+
+    release(&ref.lock);
+    return 0;
+  }
+  release(&ref.lock);
+
+  uint64 new_pa = (uint64)kalloc();
+  if (new_pa == 0) {
+    return -1;
+  }
+
+  // 将旧页copy到新页
+  memmove((void *)new_pa, (void *)old_pa, PGSIZE);
+  *pte = PA2PTE(new_pa) | ((flags & ~PTE_COW) | PTE_W);
+
+  acquire(&ref.lock);
+  cow_copy_count++;
+  ref.cnt[idx]--;   //本进程放弃旧页
+  release(&ref.lock);
+
+  return 0;
+}
+
+// 判断一个页是否是COW page，是的话返回1，不是的话返回0
+int cow_page(pagetable_t pt, uint64 va) {
+  pte_t *pte = walk(pt, va, 0);
+
+  if (pte && (*pte & PTE_V) && (*pte & PTE_U) && (*pte & PTE_COW))
+    return 1;
+
+  return 0;
+}
+
+void kref_inc(uint64 pa) {
+  acquire(&ref.lock);
+
+  int idx = PAGE_INDEX(pa);
+  ref.cnt[idx]++;
+
+  release(&ref.lock);
+}
+
+int kref_get(uint64 pa) {
+  int idx = PAGE_INDEX(pa);
+
+  return ref.cnt[idx];
+}
+
+// 统计累计 COW 拷贝次数
+int kcow_copy_count(void) {
+  return cow_copy_count;
+}
+
+// 统计 refcnt > 1 的页数
+int kshared_count(void) {
+  struct proc *p = myproc();
+
+  uint64 sz = p->sz;
+  int ans = 0;
+
+  uint64 pa;
+  for (int i = 0; i < sz; i += PGSIZE) {
+    if ((pa = walkaddr(p->pagetable, i)) == 0)
+      continue;
+
+    if (kref_get(pa) > 1)
+      ans += 1;
+  }
+
+  return ans;
 }

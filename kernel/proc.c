@@ -372,14 +372,22 @@ userinit(void)
 }
 
 int
-proc_exec(const char *name)
+proc_exec(const char *name, uint64 uargv)
 {
   struct proc *p = myproc();
   uint64 sz = 0, brk = 0;
   pagetable_t npt;
 
+  // 参数加载
+  uint64 uarg, sp = 0, ustack[MAXARG + 1];
+  char kstr[128];
+  int argc = 0;
+  struct trapframe saved; // 失败时恢复
+
   if (p == 0 || (npt = proc_pagetable(p)) == 0)
     return -1;
+
+  saved = *p->trapframe;  // load_image成功会改写trapframe
 
   // 新地址空间完全建好之前不改动当前进程；失败时只回收新页表，
   // 旧地址空间继续使用，exec 返回 -1 给用户态。
@@ -388,13 +396,60 @@ proc_exec(const char *name)
     return -1;
   }
 
+  sp = sz;  // 新栈页顶
+  if (uargv) {
+    for (argc = 0; argc < MAXARG; argc++) {
+      // 将用户态char **argv数组读取到内核缓冲区中
+      if (copyin(p->pagetable, p->sz, (char *)&uarg, uargv + argc * 8, 8) < 0)
+        goto bad;
+
+      if (uarg == 0) // NULL结尾
+        break;
+
+      if (copyinstr(p->pagetable, p->sz, kstr, uarg, sizeof(kstr)) < 0)
+        goto bad;
+
+      int len = 0;
+      while (kstr[len]) len++;
+      len++;    // 含 '\0'
+      sp -= len;
+      sp -= sp % 16;  // 每个字符串起点16对齐
+      if (sp < sz - PGSIZE) // 单页栈，别越界
+        goto bad;
+      if (copyout(npt, sz, sp, kstr, len) < 0)
+        goto bad;
+
+      ustack[argc] = sp;
+    }
+
+    if (argc == 0)  // argv[0]都没有
+      goto bad;
+
+    ustack[argc] = 0; // 哨兵
+    sp -= (argc + 1) * sizeof(uint64);
+    sp -= sp % 16;  // argv指针数组16字节对齐
+    if (sp < sz - PGSIZE)
+      goto bad;
+    if (copyout(npt, sz, sp, (char *)ustack, (argc + 1) * sizeof(uint64)) < 0)
+      goto bad;
+  }
+
+  // 只有到这里才动trapframe / 页表
+  p->trapframe->a1 = uargv ? sp : 0;
+  p->trapframe->sp = uargv ? sp: sz;
+
   pagetable_t oldpt = p->pagetable;
   uint64 oldsz = p->sz;
   p->pagetable = npt;
   p->sz = sz;
   p->brk = brk;
   proc_freepagetable(oldpt, oldsz);
-  return 0;
+  return argc;
+
+bad:
+  *p->trapframe = saved;  // 失败不能破坏当前程序
+  proc_freepagetable(npt, sz);
+  return -1;
 }
 
 int

@@ -114,14 +114,6 @@ sys_setickets(void)
 }
 
 static uint64
-sys_setpriority(void)
-{
-  int n;
-  argint(0, &n);
-  return proc_setpriority(n);
-}
-
-static uint64
 sys_schedstat(void)
 {
   struct proc *p = myproc();
@@ -154,15 +146,17 @@ static uint64
 sys_exec(void)
 {
   char name[64];
+  uint64 uargv = 0;
   int i;
   if(argstr(0, name, sizeof(name)) < 0) return -1;
+  argaddr(1, &uargv); // 用户态argv数组指针
   /* The supplied minimal shell passes its line buffer verbatim. */
   for(i = 0; name[i]; i++)
     if(name[i] == '\n' || name[i] == '\r') {
       name[i] = 0;
       break;
     }
-  return proc_exec(name);
+  return proc_exec(name, uargv);
 }
 
 static void
@@ -171,6 +165,23 @@ sys_exit(void)
   int status;
   argint(0, &status);
   proc_exit(status);
+}
+
+static uint64
+sys_pmc(void)
+{
+  int which;
+  argint(0, &which);
+
+  if (which == 0) {
+    return kcow_copy_count();
+  }
+
+  if (which == 1) {
+    return kshared_count();
+  }
+
+  return -1;
 }
 
 void
@@ -193,7 +204,7 @@ syscall(void)
   case SYS_schedstat: ret = sys_schedstat(); break;
   case SYS_time_rdtime: ret = sys_time_rdtime(); break;
   case SYS_setickets: ret = sys_setickets(); break;
-  case SYS_setpriority: ret = sys_setpriority(); break;
+  case SYS_pmc: ret = sys_pmc(); break;
   }
   myproc()->trapframe->a0 = ret;
 }
