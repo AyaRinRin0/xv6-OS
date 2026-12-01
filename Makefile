@@ -34,6 +34,26 @@ kernel: kernel/kernel
 %.o: %.S
 	$(CC) $(CFLAGS) -Ikernel -c -o $@ $<
 
+HOSTCC ?= cc
+
+QEMUOPTS_FS = -global virtio-mmio.force-legacy=false \
+              -drive file=fs.img,if=none,format=raw,id=x0 \
+              -device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0
+QEMU += $(QEMUOPTS_FS)
+
+# 保留中间产物 user-flat/%.bin，防止先执行 make fs.img 时被 GNU Make 自动清理
+.PRECIOUS: user-flat/%.bin
+
+# 从 user-flat/%.elf 剥离调试段生成精简 ELF 可执行文件 user/_%（匹配 mkfs 的 "user/_name" 规则）
+user/_%: user-flat/%.bin
+	$(OBJCOPY) -S user-flat/$*.elf $@
+
+mkfs/mkfs: mkfs/mkfs.c kernel/fs.h kernel/param.h kernel/types.h kernel/stat.h kernel/course_sid.h
+	mkdir -p mkfs
+	$(HOSTCC) -Wall -Werror -I. -o mkfs/mkfs mkfs/mkfs.c
+
+qemu: fs.img
+
 # 验收环境固定(排雷环节禁止改动本行以下内容)
 qemu: kernel/kernel
 	$(QEMU) -machine virt -bios none -kernel kernel/kernel -nographic
@@ -68,6 +88,14 @@ UPROGS = \
 	cowpair \
 	echo \
 	zerocopy \
+	fsstress \
+	cat \
+	crashtest \
+
+# 注意:必须放在 UPROGS 定义之后 —— 依赖列表在读取规则时立即展开,
+# 若本规则出现在 UPROGS 之前,fs.img 会丢失全部用户程序依赖。
+fs.img: mkfs/mkfs $(patsubst %,user/_%,$(UPROGS))
+	./mkfs/mkfs fs.img $(patsubst %,user/_%,$(UPROGS))
 
 OBJCOPY ?= riscv64-unknown-elf-objcopy
 
@@ -109,4 +137,4 @@ kernel/userimg.S: Makefile $(addprefix user-flat/,$(UPROGS:=.bin))
 	mv $@.tmp $@
 
 clean-extra:
-	rm -rf user-flat kernel/userimg.S user/usys.S
+	rm -rf user-flat kernel/userimg.S user/usys.S user/_* mkfs/mkfs fs.img

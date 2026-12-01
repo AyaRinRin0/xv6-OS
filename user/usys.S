@@ -130,3 +130,8 @@ pmc:
  li a7, SYS_pmc
  ecall
  ret
+.global crash_at
+crash_at:
+ li a7, SYS_crash_at
+ ecall
+ ret

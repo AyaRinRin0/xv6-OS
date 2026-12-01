@@ -131,5 +131,35 @@ _uprog_zerocopy_start:
  .global _uprog_zerocopy_end
 _uprog_zerocopy_end:
  .balign 8
+ .quad _uprog_fsstress_start
+ .quad _uprog_fsstress_end
+ .asciz "fsstress"
+ .balign 8
+ .global _uprog_fsstress_start
+_uprog_fsstress_start:
+ .incbin "user-flat/fsstress.bin"
+ .global _uprog_fsstress_end
+_uprog_fsstress_end:
+ .balign 8
+ .quad _uprog_cat_start
+ .quad _uprog_cat_end
+ .asciz "cat"
+ .balign 8
+ .global _uprog_cat_start
+_uprog_cat_start:
+ .incbin "user-flat/cat.bin"
+ .global _uprog_cat_end
+_uprog_cat_end:
+ .balign 8
+ .quad _uprog_crashtest_start
+ .quad _uprog_crashtest_end
+ .asciz "crashtest"
+ .balign 8
+ .global _uprog_crashtest_start
+_uprog_crashtest_start:
+ .incbin "user-flat/crashtest.bin"
+ .global _uprog_crashtest_end
+_uprog_crashtest_end:
+ .balign 8
  .quad 0
  .quad 0
