@@ -1,4 +1,8 @@
 #include "spinlock.h"
+#include "param.h"
+
+struct inode;
+struct file;
 
 // Saved registers for kernel context switches
 struct context {
@@ -87,6 +91,10 @@ struct proc {
     uint64 last_dispatch_seq; // round-robin tie-break among equal priorities
     int cpu_ticks;            // timer ticks taken while in user mode
     int last_slice_ticks;     // ticks in the current scheduling slice
+
+    // lab6 file system state
+    struct file *ofile[NOFILE];  // open files
+    struct inode *cwd;           // current directory
 };
 
 // Per-CPU state

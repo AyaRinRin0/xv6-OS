@@ -18,7 +18,14 @@ OBJS = \
 	kernel/trap.o \
 	kernel/syscall.o \
 	kernel/kernelvec.o \
-	kernel/userimg.o \
+	kernel/sleeplock.o \
+	kernel/bio.o \
+	kernel/log.o \
+	kernel/fs.o \
+	kernel/file.o \
+	kernel/sysfile.o \
+	kernel/virtio_disk.o \
+	kernel/crash.o \
 	kernel/trampoline.o \
 
 kernel/kernel: $(OBJS) kernel/kernel.ld
@@ -28,7 +35,9 @@ kernel/kernel: $(OBJS) kernel/kernel.ld
 kernel: kernel/kernel
 
 %.o: %.c kernel/riscv.h kernel/course_sid.h kernel/defs.h \
-      kernel/types.h kernel/memlayout.h kernel/proc.h kernel/vm.h
+      kernel/types.h kernel/memlayout.h kernel/proc.h kernel/vm.h \
+      kernel/param.h kernel/fs.h kernel/file.h kernel/sleeplock.h \
+      kernel/buf.h kernel/elf.h kernel/stat.h kernel/spinlock.h
 	$(CC) $(CFLAGS) -Ikernel -c -o $@ $<
 
 %.o: %.S
@@ -91,6 +100,7 @@ UPROGS = \
 	fsstress \
 	cat \
 	crashtest \
+	bigtest \
 
 # 注意:必须放在 UPROGS 定义之后 —— 依赖列表在读取规则时立即展开,
 # 若本规则出现在 UPROGS 之前,fs.img 会丢失全部用户程序依赖。
@@ -121,20 +131,6 @@ user-flat/%.bin: user/%.c user/user.h user/ulib.c user/printf.c user/usys.S
 	$(LD) -T user/user.ld -o user-flat/$*.elf \
 	    user-flat/$*.o $$EXTRA_OBJS user-flat/ulib.o user-flat/printf.o user-flat/usys.o
 	$(OBJCOPY) -O binary user-flat/$*.elf $@
-
-# 内嵌程序表(ABI,勿改):
-#   _uprog_table: 每项 = .quad start; .quad end; .asciz "name";
-#   以 .quad 0; .quad 0 结尾。内核侧按表遍历。
-kernel/userimg.S: Makefile $(addprefix user-flat/,$(UPROGS:=.bin))
-	printf '.section .rodata\n .global _uprog_table\n_uprog_table:\n' > $@.tmp
-	for p in $(UPROGS); do \
-	  printf ' .quad _uprog_%s_start\n .quad _uprog_%s_end\n .asciz "%s"\n .balign 8\n' \
-	    $$p $$p $$p >> $@.tmp; \
-	  printf ' .global _uprog_%s_start\n_uprog_%s_start:\n .incbin "user-flat/%s.bin"\n .global _uprog_%s_end\n_uprog_%s_end:\n .balign 8\n' \
-	    $$p $$p $$p $$p $$p >> $@.tmp; \
-	done
-	printf ' .quad 0\n .quad 0\n' >> $@.tmp
-	mv $@.tmp $@
 
 clean-extra:
 	rm -rf user-flat kernel/userimg.S user/usys.S user/_* mkfs/mkfs fs.img

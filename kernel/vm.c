@@ -456,6 +456,10 @@ pagetable_t kvmmake(void) {
   // virtio mmio disk interface
   kvmmap(kpgtbl, VIRTIO0, VIRTIO0, PGSIZE, PTE_R | PTE_W);
 
+  // lab6：QEMU virt 的 SiFive test 设备（0x100000），crash_at() 向其写
+  // 复位魔数触发整机热复位。必须在恒等映射中，否则断电注入会 fault。
+  kvmmap(kpgtbl, 0x100000L, 0x100000L, PGSIZE, PTE_R | PTE_W);
+
   // PLIC
   kvmmap(kpgtbl, PLIC, PLIC, 0x4000000, PTE_R | PTE_W);
 

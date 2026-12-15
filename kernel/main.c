@@ -30,6 +30,11 @@ int main() {
     plicinit();
     uartinit();
     timerinit();
+    // lab6：块缓存、文件表与 virtio 磁盘在进入调度器前就绪；
+    // 超级块读取与日志重放推迟到首个进程的 forkret()（那里才允许睡眠）。
+    binit();
+    fileinit();
+    virtio_disk_init();
     // 调度器会在空闲时开中断；进入 scheduler() 之前必须先装好
     // 内核陷阱向量，否则第一个时钟中断会跳到未初始化的 stvec。
     w_stvec((uint64)kernelvec);

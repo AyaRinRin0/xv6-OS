@@ -21,6 +21,7 @@ printint(int fd, long long xx, int base, int sgn)
 
   neg = 0;
   if (sgn && xx < 0) {
+
     neg = 1;
     x = -xx;
   } else {
